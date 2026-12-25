@@ -1,0 +1,50 @@
+{
+  "canonical_id": "PC-012165",
+  "files": {
+    "data/results_0.json.gz": {
+      "bytes": 215636,
+      "failed": 0,
+      "raw_bytes": 1907510,
+      "raw_sha256": "6c5c27af4fc2c4de4be83071f64fc0c783f7e0d51e32c9d7e52c62059d4828e0",
+      "records": 2048,
+      "requested": 2048,
+      "sha256": "d1d8139eb2055031cea092b31fda52589d58ee4ca23919d3089e0b353c3aca4c",
+      "task": 0
+    },
+    "data/results_1.json.gz": {
+      "bytes": 215651,
+      "failed": 0,
+      "raw_bytes": 1906486,
+      "raw_sha256": "ed04a8ce786c1022f1272c740c68200b40e0a25411610e50ee2405fd81771bec",
+      "records": 2048,
+      "requested": 2048,
+      "sha256": "4af546c3a568dc9e8b0356dd2c854b55e0f0c75aaeff70a6a42b25304e3eb899",
+      "task": 1
+    },
+    "data/results_2.json.gz": {
+      "bytes": 667789,
+      "failed": 0,
+      "raw_bytes": 1880076,
+      "raw_sha256": "9be70c2215654cb18fdf0d6d665fc3e4e4fb285c3c53c854ff94272b38e87c36",
+      "records": 2048,
+      "requested": 2048,
+      "sha256": "83f88ecb76b4930f8c617cacb239bff3a64b18e71b65d33a9eae59dd8e143441",
+      "task": 2
+    },
+    "data/results_3.json.gz": {
+      "bytes": 667570,
+      "failed": 0,
+      "raw_bytes": 1877892,
+      "raw_sha256": "5026557e063aaed40b156ab768a10da4166a476e7ef4107b3e38aa7260276ced",
+      "records": 2048,
+      "requested": 2048,
+      "sha256": "14fca95da505b7cd2b46824c038658172b979bedeb2bb4672b0dc62527f2e64b",
+      "task": 3
+    },
+    "solve.cpp": {
+      "bytes": 4632,
+      "sha256": "c928fb48911013d2b77abb2be6453e8c6dfa79fa6cee5ecfd1bf654b760b782e"
+    }
+  },
+  "problem": "PC-12165"
+}

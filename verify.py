@@ -1,0 +1,678 @@
+#!/usr/bin/env python3
+"""Pure Python 3 standard-library verifier for PC-12165 partial result."""
+
+import gzip
+import hashlib
+import json
+import math
+import os
+import re
+import sys
+
+
+G_DOF = 12.0
+T_REF = 1.0
+M0_SQ = 0.2
+M1_SQ = 2.2
+DM_SQ = 2.0
+L_WALL = 8.0
+
+
+def leggauss(n):
+    """Pure-stdlib Gauss-Legendre nodes and weights on [-1, 1]."""
+    xs = [0.0] * n
+    ws = [0.0] * n
+    m = (n + 1) // 2
+    for i in range(m):
+        z = math.cos(math.pi * (i + 0.75) / (n + 0.5))
+        for _ in range(12):
+            p1, p2 = 1.0, 0.0
+            for j in range(1, n + 1):
+                p3 = p2
+                p2 = p1
+                p1 = ((2.0 * j - 1.0) * z * p2 - (j - 1.0) * p3) / j
+            pp = n * (z * p1 - p2) / (z * z - 1.0)
+            dz = p1 / pp
+            z -= dz
+            if abs(dz) < 1e-15:
+                break
+        w = 2.0 / ((1.0 - z * z) * pp * pp)
+        xs[i] = -z
+        xs[n - 1 - i] = z
+        ws[i] = w
+        ws[n - 1 - i] = w
+    return xs, ws
+
+
+def gl_interval(a, b, xs, ws):
+    half = 0.5 * (b - a)
+    mid = 0.5 * (b + a)
+    return [mid + half * x for x in xs], [half * w for w in ws]
+
+
+def f0_ferm(arg):
+    if arg > 500.0:
+        return 0.0
+    if arg < -500.0:
+        return 1.0
+    return 1.0 / (math.exp(arg) + 1.0)
+
+
+def wall_h_and_dm2dxi(xi):
+    ex = math.exp(-xi * xi)
+    arg = xi + 0.18 * ex
+    th = math.tanh(arg)
+    ch = math.cosh(arg)
+    sech2 = 1.0 / (ch * ch)
+    h = 0.5 * (1.0 + th)
+    dh = 0.5 * sech2 * (1.0 - 0.36 * xi * ex)
+    return h, 2.0 * DM_SQ * h * dh
+
+
+def check_manifest_and_shards(base):
+    manifest_path = os.path.join(base, "data", "manifest.json")
+    manifest = json.load(open(manifest_path, "r", encoding="utf-8"))
+    assert manifest["problem"] == "PC-12165"
+    assert manifest["canonical_id"] == "PC-012165"
+    rows = []
+    for rel, meta in sorted(manifest["files"].items()):
+        fp = os.path.join(base, rel)
+        raw = open(fp, "rb").read()
+        assert len(raw) == meta["bytes"], f"size mismatch for {rel}"
+        assert hashlib.sha256(raw).hexdigest() == meta["sha256"], f"sha256 mismatch for {rel}"
+        if rel.endswith(".gz"):
+            dec = gzip.decompress(raw)
+            assert len(dec) == meta["raw_bytes"], f"raw size mismatch for {rel}"
+            assert hashlib.sha256(dec).hexdigest() == meta["raw_sha256"], f"raw sha256 mismatch for {rel}"
+            d = json.loads(dec)
+            assert d["task"] == meta["task"]
+            assert d["requested"] == meta["requested"]
+            assert d["failed"] == 0 and meta["failed"] == 0
+            assert len(d["cases"]) == meta["records"]
+            rows.extend(d["cases"])
+    assert len(rows) == 8192
+    return manifest, rows
+
+
+def audit_archive_rows(rows):
+    by_cr = {(r["case"], r["rep"]): r for r in rows}
+    assert len(by_cr) == 8192
+    max_b0_diff = 0.0
+    max_b1_quad_err = 0.0
+    for rep in range(1024):
+        k0 = by_cr[(0, rep)]["kinetic"]
+        t0 = by_cr[(0, rep)]["relaxTime"]
+        for a in range(4):
+            r0 = by_cr[(a, rep)]
+            assert r0["relaxTime"] == t0
+            assert r0["kinetic"] == r0["opposition"]
+            assert r0["firstBalance"] == -1
+            for x, y in zip(k0, r0["kinetic"]):
+                d = abs(x - y)
+                if d > max_b0_diff:
+                    max_b0_diff = d
+            r1 = by_cr[(4 + a, rep)]
+            assert r1["relaxTime"] == t0
+            for j in range(30):
+                v = (j + 1) * 0.032
+                err = abs((r1["opposition"][j] - r1["kinetic"][j]) - 0.10 * v * v)
+                if err > max_b1_quad_err:
+                    max_b1_quad_err = err
+    assert max_b0_diff == 0.0
+    assert max_b1_quad_err <= 5.01e-10
+    kin_opp_pct = []
+    histograms = {}
+    for c in range(8):
+        rs = [by_cr[(c, rep)] for rep in range(1024)]
+        hist = {}
+        for r in rs:
+            key = f"{r['firstBalance']:.3f}" if r["firstBalance"] >= 0 else "-1"
+            hist[key] = hist.get(key, 0) + 1
+        histograms[c] = dict(sorted(hist.items()))
+        if c >= 4:
+            pct = 100.0 * sum(r["kinetic"][29] / r["opposition"][29] for r in rs) / len(rs)
+            kin_opp_pct.append(pct)
+    max_k29_b0 = max(by_cr[(0, rep)]["kinetic"][29] for rep in range(1024))
+    taus = [by_cr[(0, rep)]["relaxTime"] for rep in range(1024)]
+    return by_cr, {
+        "max_b0_diff": max_b0_diff,
+        "max_b1_quad_err": max_b1_quad_err,
+        "max_k29_b0": max_k29_b0,
+        "tau_min": min(taus),
+        "tau_max": max(taus),
+        "tau_mean": sum(taus) / len(taus),
+        "b1_kin_over_opp_pct": kin_opp_pct,
+        "histograms": histograms,
+    }, taus
+
+
+def repro_solve_cpp(alpha, tau, heat, n_z=128, j_p=64, length=8.0):
+    dx = 10.0 * length / n_z
+    h = [0.5 * (1.0 + math.tanh((10.0 * (i + 0.5) / n_z - 5.0) + 0.18 * math.exp(-((10.0 * (i + 0.5) / n_z - 5.0) ** 2)))) for i in range(n_z)]
+    grad = [0.0] * n_z
+    for i in range(1, n_z - 1):
+        grad[i] = (h[i + 1] * h[i + 1] - h[i - 1] * h[i - 1]) / (2.0 * dx)
+    phi = 0.61803398875
+    ps = [12.0 * (k + 0.5) / j_p for k in range(j_p)]
+    mus = [0.02 + 0.96 * ((k * phi) - math.floor(k * phi)) for k in range(j_p)]
+    wts = [12.0 * p * p / j_p / (4.0 * math.pi * math.pi) * 12.0 for p in ps]
+    kin = []
+    opp = []
+    vterm = -1.0
+    for j in range(1, 31):
+        v = j * 0.032
+        w = 1.0 / math.sqrt(1.0 - v * v)
+        pres = 0.0
+        for k in range(j_p):
+            p = ps[k]
+            mu = mus[k]
+            wt = wts[k]
+            for s in (-1, 1):
+                f = 0.0
+                seq = range(n_z) if s == 1 else range(n_z - 1, -1, -1)
+                for i in seq:
+                    en = math.sqrt(p * p + 2.0 * h[i] * h[i] + 0.2)
+                    t_loc = 1.0 + heat * alpha * h[i] * v
+                    f0 = 1.0 / (math.exp((en - v * s * mu * p) * w / t_loc) + 1.0)
+                    lam = tau * abs(s * mu * p / en)
+                    src = grad[i] * v * w * f0 * (1.0 - f0) / (en * t_loc)
+                    a_f = math.exp(-dx / lam)
+                    f = f * a_f + tau * src * (1.0 - a_f)
+                    pres += wt * dx * grad[i] * f / en
+        tot = pres + heat * 0.10 * v * v
+        kin.append(pres)
+        opp.append(tot)
+        if tot > alpha and vterm < 0.0:
+            vterm = v
+    return kin, opp, vterm
+
+
+def verify_liouville_identity():
+    pts = [
+        (0.7, 1.3, 0.4, 0.8, 0.3, 1.1, 0.2),
+        (-1.2, 0.5, 0.85, 1.6, 1.2, 0.9, -0.35),
+        (2.5, 2.0, 0.96, 2.2, -0.7, 1.3, 0.15),
+    ]
+    eps = 1e-6
+    max_err = 0.0
+    for pz, pp, v, m2, dm2dz, t_val, dtdz in pts:
+        gam = 1.0 / math.sqrt(1.0 - v * v)
+
+        def f_val(m2_x, t_x, pz_x):
+            en = math.sqrt(pz_x * pz_x + pp * pp + m2_x)
+            return f0_ferm(gam * (en - v * pz_x) / t_x)
+
+        en0 = math.sqrt(pz * pz + pp * pp + m2)
+        df_dz = ((f_val(m2 + eps * dm2dz, t_val + eps * dtdz, pz) - f_val(m2 - eps * dm2dz, t_val - eps * dtdz, pz)) / (2.0 * eps))
+        df_dpz = (f_val(m2, t_val, pz + eps) - f_val(m2, t_val, pz - eps)) / (2.0 * eps)
+        lhs = (pz / en0) * df_dz - (dm2dz / (2.0 * en0)) * df_dpz
+        f0 = f_val(m2, t_val, pz)
+        rhs = (-f0 * (1.0 - f0) * gam * v / (2.0 * en0 * t_val) * dm2dz
+               + f0 * (1.0 - f0) * (pz / en0) * gam * (en0 - v * pz) / (t_val * t_val) * dtdz)
+        err = abs(lhs - rhs)
+        if err > max_err:
+            max_err = err
+    assert max_err < 1e-9, f"Liouville residual too large: {max_err}"
+    return max_err
+
+
+def vt_ferm(m2):
+    gx, gw = leggauss(64)
+    val = 0.0
+    for pa, pb in ((0.0, 5.0), (5.0, 45.0)):
+        ps, wps = gl_interval(pa, pb, gx, gw)
+        for p, wp in zip(ps, wps):
+            x = math.sqrt(p * p + m2) / T_REF
+            if x < 500.0:
+                val += wp * p * p * math.log1p(math.exp(-x))
+    return -G_DOF * T_REF / (2.0 * math.pi * math.pi) * val
+
+
+def p_bm(m0_sq=M0_SQ, dm_sq=DM_SQ):
+    gx, gw = leggauss(64)
+    val = 0.0
+    for pa, pb in ((0.0, 5.0), (5.0, 45.0)):
+        ps, wps = gl_interval(pa, pb, gx, gw)
+        for p, wp in zip(ps, wps):
+            en = math.sqrt(p * p + m0_sq)
+            val += wp * G_DOF * p * p / (2.0 * math.pi * math.pi) * (dm_sq / (2.0 * en)) * f0_ferm(en / T_REF)
+    return val
+
+
+def p_eq_boosted(v):
+    """Direct wall-frame equilibrium integral to confirm Lorentz invariance in v."""
+    gam = 1.0 / math.sqrt(1.0 - v * v)
+    gp, wp = leggauss(32)
+    gm, wm = leggauss(24)
+    # Integrate in plasma frame over (p', mu') with Jacobian d^3p/E = d^3p'/E'
+    # plus check m^2 integral from m0^2 to m1^2 via 12-pt GL.
+    gq, wq = leggauss(12)
+    m2s, wm2s = gl_interval(M0_SQ, M1_SQ, gq, wq)
+    # Perform wall-frame integration directly using plasma-frame mapping at fixed m2
+    # Wait: verify wall-frame f0(gamma(E - v pz)) directly against boosted p_z' = gamma*(pz - v E)
+    tot = 0.0
+    for m2, wm2 in zip(m2s, wm2s):
+        for pa, pb in ((0.0, 6.0), (6.0, 36.0)):
+            ps, wps = gl_interval(pa, pb, gp, wp)
+            for p, wp_i in zip(ps, wps):
+                ep = math.sqrt(p * p + m2)
+                # Boost (ep, p*mu) from plasma to wall frame: E_w = gam*(ep + v*p*mu), pz_w = gam*(p*mu + v*ep)
+                mus, wms = gl_interval(-1.0, 1.0, gm, wm)
+                sub = 0.0
+                for mu, wm_i in zip(mus, wms):
+                    e_w = gam * (ep + v * p * mu)
+                    pz_w = gam * (p * mu + v * ep)
+                    # Check exact Lorentz inverse E_p = gam*(E_w - v*pz_w)
+                    arg = gam * (e_w - v * pz_w) / T_REF
+                    sub += wm_i * f0_ferm(arg)
+                tot += wm2 * wp_i * G_DOF * p * p / (4.0 * math.pi * math.pi) * (0.5 / ep) * sub
+    return tot
+
+
+def p_ballistic(v, m0_sq=M0_SQ, dm_sq=DM_SQ, n_p=32, n_mu=32):
+    m1_sq = m0_sq + dm_sq
+    gam = 1.0 / math.sqrt(1.0 - v * v)
+    gp, wp = leggauss(n_p)
+    gm, wm = leggauss(n_mu)
+    pr = 0.0
+    pts = 0.0
+    ptb = 0.0
+    sqrt_dm = math.sqrt(dm_sq)
+    for pa, pb in ((0.0, 0.5), (0.5, 5.0), (5.0, 36.0)):
+        ps, wps = gl_interval(pa, pb, gp, wp)
+        for pp, wpp in zip(ps, wps):
+            e0 = math.sqrt(pp * pp + m0_sq)
+            if e0 / T_REF < 500.0:
+                pref = G_DOF * pp * pp * wpp / (4.0 * math.pi * math.pi) * f0_ferm(e0 / T_REF)
+                mu_min = max(-1.0, -v * e0 / pp)
+                mu_ref = (sqrt_dm / gam - v * e0) / pp
+                if mu_min < mu_ref < 1.0:
+                    segs = ((mu_min, mu_ref, True), (mu_ref, 1.0, False))
+                elif mu_ref >= 1.0:
+                    segs = ((mu_min, 1.0, True),)
+                else:
+                    segs = ((mu_min, 1.0, False),)
+                for a, b, is_ref in segs:
+                    if b <= a:
+                        continue
+                    mus, wms = gl_interval(a, b, gm, wm)
+                    s_acc = 0.0
+                    for mu, wm_i in zip(mus, wms):
+                        pz = gam * (pp * mu + v * e0)
+                        flux = gam * (v + pp * mu / e0)
+                        if is_ref:
+                            s_acc += wm_i * flux * (2.0 * pz)
+                        else:
+                            d = pz * pz - dm_sq
+                            s_acc += wm_i * flux * (pz - math.sqrt(d if d > 0.0 else 0.0))
+                    if is_ref:
+                        pr += pref * s_acc
+                    else:
+                        pts += pref * s_acc
+            e1 = math.sqrt(pp * pp + m1_sq)
+            if e1 / T_REF < 500.0:
+                pref1 = G_DOF * pp * pp * wpp / (4.0 * math.pi * math.pi) * f0_ferm(e1 / T_REF)
+                mu_max = min(1.0, -v * e1 / pp)
+                if mu_max > -1.0:
+                    mus, wms = gl_interval(-1.0, mu_max, gm, wm)
+                    s_acc = 0.0
+                    for mu, wm_i in zip(mus, wms):
+                        apz = -gam * (pp * mu + v * e1)
+                        flux = -gam * (v + pp * mu / e1)
+                        s_acc += wm_i * flux * (math.sqrt(apz * apz + dm_sq) - apz)
+                    ptb += pref1 * s_acc
+    return pr, pts, ptb
+
+
+def p_diff_exact(v, tau, length=L_WALL):
+    n_z = 256
+    dx = 10.0 * length / n_z
+    gp, wp = leggauss(36)
+    ps, wps = gl_interval(0.0, 28.0, gp, wp)
+    tot = 0.0
+    for i in range(n_z):
+        xi = 10.0 * (i + 0.5) / n_z - 5.0
+        h, dm2dxi = wall_h_and_dm2dxi(xi)
+        dm2dz = dm2dxi / length
+        m2 = M0_SQ + DM_SQ * h * h
+        im = 0.0
+        for p, wp_i in zip(ps, wps):
+            en = math.sqrt(p * p + m2)
+            f0 = f0_ferm(en / T_REF)
+            beta = p / en
+            vb = v * beta
+            if vb > 1e-8:
+                ang = 0.5 * math.log((1.0 + vb) / (1.0 - vb)) / beta
+            else:
+                ang = v
+            im += wp_i * p * p / (2.0 * math.pi * math.pi) * f0 * (1.0 - f0) / (en * en) * ang
+        tot += dm2dz * dm2dz * im * dx
+    return (G_DOF * tau / (4.0 * T_REF)) * tot
+
+
+def c_log_closed(v):
+    gam = 1.0 / math.sqrt(1.0 - v * v)
+    gx, gw = leggauss(64)
+    a = gam * math.sqrt(M0_SQ) / T_REF
+    b = gam * math.sqrt(M1_SQ) / T_REF
+    ys, wys = gl_interval(a, b, gx, gw)
+    val = sum(w * y * f0_ferm(y) for y, w in zip(ys, wys))
+    return G_DOF * v * T_REF * T_REF / (4.0 * math.pi * math.pi * gam * gam) * val
+
+
+def build_wall_table(n_tab=2048):
+    xi_lo, xi_hi = -6.0, 6.0
+    dxi = (xi_hi - xi_lo) / (n_tab - 1)
+    m2s = [0.0] * n_tab
+    rates = [0.0] * n_tab
+    for i in range(n_tab):
+        xi = xi_lo + i * dxi
+        h, dm2dxi = wall_h_and_dm2dxi(xi)
+        m2s[i] = M0_SQ + DM_SQ * h * h
+        rates[i] = dm2dxi
+    return m2s, rates
+
+
+def interp_rate(m2, m2s, rates):
+    if m2 <= m2s[0]:
+        return rates[0]
+    if m2 >= m2s[-1]:
+        return rates[-1]
+    lo = 0
+    hi = len(m2s) - 1
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if m2s[mid] <= m2:
+            lo = mid
+        else:
+            hi = mid
+    frac = (m2 - m2s[lo]) / (m2s[hi] - m2s[lo])
+    return rates[lo] + frac * (rates[hi] - rates[lo])
+
+
+def solve_bent_rta(v, tau, m2s, rates, length=L_WALL, n_p=20, n_mu=16, n_seg=20):
+    gam = 1.0 / math.sqrt(1.0 - v * v)
+    gp, wp = leggauss(n_p)
+    ps, wps = gl_interval(0.0, 26.0, gp, wp)
+    gm, wm = leggauss(n_mu)
+    sqrt_dm = math.sqrt(DM_SQ)
+
+    def branch(en, u_start, u_end, s_dir, df_init, q2):
+        df = df_init
+        p_acc = 0.0
+        du = (u_end - u_start) / n_seg
+        ad = abs(du)
+        inv_l = 1.0 / length
+        for k in range(n_seg):
+            ua = u_start + k * du
+            ub = ua + du
+            um = 0.5 * (ua + ub)
+            m2m = q2 - um * um
+            if m2m < M0_SQ:
+                m2m = M0_SQ
+            elif m2m > M1_SQ:
+                m2m = M1_SQ
+            rate = interp_rate(m2m, m2s, rates) * inv_l
+            if rate < 1e-15:
+                rate = 1e-15
+            df0 = f0_ferm(gam * (en - v * s_dir * ub) / T_REF) - f0_ferm(gam * (en - v * s_dir * ua) / T_REF)
+            if tau >= 1e20:
+                df_avg = df - 0.5 * df0
+                df = df - df0
+            else:
+                c = 2.0 * en * ad / (rate * tau)
+                aa = math.exp(-c)
+                if c > 1e-3:
+                    phi1 = -math.expm1(-c) / c
+                    phi2b = (1.0 - phi1) / c
+                else:
+                    phi1 = 1.0 - 0.5 * c + c * c / 6.0 - c * c * c / 24.0
+                    phi2b = 0.5 - c / 6.0 + c * c / 24.0 - c * c * c / 120.0
+                df_avg = df * phi1 - df0 * phi2b
+                df = df * aa - df0 * phi1
+            p_acc += ad * df_avg
+        return df, p_acc
+
+    p_fric = 0.0
+    for pp, wpp in zip(ps, wps):
+        e0p = math.sqrt(pp * pp + M0_SQ)
+        mu_min = max(-1.0, -v * e0p / pp)
+        mu_ref = (sqrt_dm / gam - v * e0p) / pp
+        if mu_min < mu_ref < 1.0:
+            segs = ((mu_min, mu_ref, True), (mu_ref, 1.0, False))
+        elif mu_ref >= 1.0:
+            segs = ((mu_min, 1.0, True),)
+        else:
+            segs = ((mu_min, 1.0, False),)
+        for a, b, is_ref in segs:
+            if b <= a:
+                continue
+            mus, wms = gl_interval(a, b, gm, wm)
+            for mu, wm_i in zip(mus, wms):
+                u0 = gam * (pp * mu + v * e0p)
+                en = gam * (e0p + v * pp * mu)
+                q2 = u0 * u0 + M0_SQ
+                wt = G_DOF * pp * pp * wpp * wm_i / (4.0 * math.pi * math.pi) * gam * (v + pp * mu / e0p)
+                if is_ref:
+                    dft, p1 = branch(en, u0, 0.0, 1.0, 0.0, q2)
+                    _, p2 = branch(en, 0.0, u0, -1.0, dft, q2)
+                    p_fric += wt * (p1 + p2)
+                else:
+                    d = q2 - M1_SQ
+                    u1 = math.sqrt(d if d > 0.0 else 0.0)
+                    _, p1 = branch(en, u0, u1, 1.0, 0.0, q2)
+                    p_fric += wt * p1
+        e1p = math.sqrt(pp * pp + M1_SQ)
+        mu_max = min(1.0, -v * e1p / pp)
+        if mu_max > -1.0:
+            mus, wms = gl_interval(-1.0, mu_max, gm, wm)
+            for mu, wm_i in zip(mus, wms):
+                u1 = -gam * (pp * mu + v * e1p)
+                en = gam * (e1p + v * pp * mu)
+                q2 = u1 * u1 + M1_SQ
+                u0 = math.sqrt(q2 - M0_SQ)
+                wt = G_DOF * pp * pp * wpp * wm_i / (4.0 * math.pi * math.pi) * (-gam * (v + pp * mu / e1p))
+                _, p1 = branch(en, u1, u0, -1.0, 0.0, q2)
+                p_fric += wt * p1
+    return p_fric
+
+
+def straight_gl2d_dT_check(v, tau, alpha=0.10, heat=1, include_dT=False):
+    n_z = 96
+    dx = 10.0 * L_WALL / n_z
+    hs = []
+    grads = [0.0] * n_z
+    dhs = [0.0] * n_z
+    for i in range(n_z):
+        xi = 10.0 * (i + 0.5) / n_z - 5.0
+        hs.append(0.5 * (1.0 + math.tanh(xi + 0.18 * math.exp(-xi * xi))))
+    for i in range(1, n_z - 1):
+        grads[i] = (hs[i + 1] ** 2 - hs[i - 1] ** 2) / (2.0 * dx)
+        dhs[i] = (hs[i + 1] - hs[i - 1]) / (2.0 * dx)
+    gp, wp = leggauss(24)
+    ps, wps = gl_interval(0.0, 20.0, gp, wp)
+    gm, wm = leggauss(20)
+    mus, wms = gl_interval(0.0, 1.0, gm, wm)
+    w = 1.0 / math.sqrt(1.0 - v * v)
+    pres = 0.0
+    for p, wp_i in zip(ps, wps):
+        for mu, wm_i in zip(mus, wms):
+            wt = wp_i * wm_i * p * p / (4.0 * math.pi * math.pi) * G_DOF
+            for s in (-1, 1):
+                f = 0.0
+                seq = range(n_z) if s == 1 else range(n_z - 1, -1, -1)
+                for i in seq:
+                    en = math.sqrt(p * p + 2.0 * hs[i] * hs[i] + 0.2)
+                    t_loc = 1.0 + heat * alpha * hs[i] * v
+                    f0 = f0_ferm((en - v * s * mu * p) * w / t_loc)
+                    vz = s * mu * p / en
+                    lam = tau * abs(vz)
+                    src = grads[i] * v * w * f0 * (1.0 - f0) / (en * t_loc)
+                    if include_dT and heat != 0:
+                        dt_dz = heat * alpha * v * dhs[i]
+                        src -= vz * (en - v * s * mu * p) * w / (t_loc * t_loc) * dt_dz * f0 * (1.0 - f0)
+                    a_f = math.exp(-dx / lam) if lam > 0.0 else 0.0
+                    f = f * a_f + tau * src * (1.0 - a_f)
+                    pres += wt * dx * grads[i] * f / en
+    return pres
+
+
+def privacy_and_hygiene_scan(base):
+    forbidden = [
+        r"/pscratch", r"/global", r"/scratch", r"xhuang6", r"m5446", r"perlmutter",
+        r"nersc", r"63463775", r"slurm", r"sbatch", r"srun", r"pack-\d+", r"nid\d+",
+        r"@duke\.edu", r"@gmail\.com", r"TODO", r"FIXME", r"DRAFT", r"XXX",
+    ]
+    rx = re.compile("|".join(forbidden), re.IGNORECASE)
+    scanned = 0
+    for root, dirs, files in os.walk(base):
+        dirs[:] = [d for d in dirs if d != ".git"]
+        for fn in sorted(files):
+            fp = os.path.join(root, fn)
+            raw = open(fp, "rb").read()
+            data = gzip.decompress(raw) if fn.endswith(".gz") else raw
+            txt = data.decode("utf-8", errors="replace")
+            if fn != "verify.py":
+                hits = rx.findall(txt)
+                assert not hits, f"privacy/hygiene hit in {fn}: {hits}"
+            if fn.endswith((".md", ".py", ".sh", ".json", ".cpp", ".txt")):
+                assert b"\r\n" not in raw, f"CRLF in {fn}"
+            scanned += 1
+    return scanned
+
+
+def run_tamper_tests(cand, dvt, pbm, c0, clog, eta_tau, vjs, stats):
+    checks = [
+        ("manifest_hash", lambda c: c["archive_audit"]["total_records"] == 8192, "total_records", 8191),
+        ("b0_degeneracy", lambda c: c["archive_audit"]["b0_max_diff_across_a"] == 0.0, "b0_max_diff_across_a", 1e-3),
+        ("b0_neg1_count", lambda c: c["archive_audit"]["b0_firstBalance_neg1_count"] == 4096, "b0_firstBalance_neg1_count", 4095),
+        ("b1_quad_res", lambda c: c["archive_audit"]["b1_max_quad_drag_residual"] <= 5.01e-10, "b1_max_quad_drag_residual", 1e-5),
+        ("dvt_bound", lambda c: abs(float(c["arb_intervals_80dps"]["Delta_V_T"]["mid"]) - dvt) < 1e-12, "Delta_V_T", 0.5),
+        ("pbm_bound", lambda c: abs(float(c["arb_intervals_80dps"]["P_BM_m0sq_0p2"]["mid"]) - pbm) < 1e-12, "P_BM_m0sq_0p2", 0.5),
+        ("c0_bound", lambda c: abs(c["exact_asymptotics"]["massless_reflection_coeff_C0"] - c0) < 1e-8, "massless_reflection_coeff_C0", 0.1),
+        ("clog_bound", lambda c: abs(c["exact_asymptotics"]["straight_line_C_log_v0p48"] - clog) < 1e-8, "straight_line_C_log_v0p48", 0.05),
+        ("eta_bound", lambda c: abs(c["exact_asymptotics"]["eta_diff_over_tau_L8"] - eta_tau) < 1e-7, "eta_diff_over_tau_L8", 0.01),
+        ("vj_bound", lambda c: abs(float(c["arb_intervals_80dps"]["v_J"]["0.025"]) - vjs["0.025"]) < 1e-12, "v_J_0025", 0.5),
+        ("tau_crit_count", lambda c: c["archive_audit"]["corrected_b0_case0_balanced_count"] == 332, "corrected_b0_case0_balanced_count", 0),
+        ("grid_consistent", lambda c: c["archive_audit"]["grid_x_eq_Lz_self_consistent"] is True, "grid_x_eq_Lz_self_consistent", False),
+    ]
+    passed = 0
+    for name, fn, key, bad in checks:
+        assert fn(cand), f"baseline check failed: {name}"
+        mut = json.loads(json.dumps(cand))
+        if key in mut["archive_audit"]:
+            mut["archive_audit"][key] = bad
+        elif key in mut["exact_asymptotics"]:
+            mut["exact_asymptotics"][key] = bad
+        elif key == "Delta_V_T":
+            mut["arb_intervals_80dps"]["Delta_V_T"]["mid"] = str(bad)
+        elif key == "P_BM_m0sq_0p2":
+            mut["arb_intervals_80dps"]["P_BM_m0sq_0p2"]["mid"] = str(bad)
+        elif key == "v_J_0025":
+            mut["arb_intervals_80dps"]["v_J"]["0.025"] = str(bad)
+        assert not fn(mut), f"tamper test failed to reject mutation: {name}"
+        passed += 1
+    assert stats["max_b0_diff"] == 0.0
+    return passed, len(checks)
+
+
+def main():
+    base = os.path.dirname(os.path.abspath(__file__))
+    manifest, rows = check_manifest_and_shards(base)
+    by_cr, stats, taus = audit_archive_rows(rows)
+    cand = json.load(open(os.path.join(base, "candidate.json"), "r", encoding="utf-8"))
+
+    # Exact solve.cpp reproduction for all 8 cases at rep=0
+    max_repro = 0.0
+    for c in range(8):
+        r = by_cr[(c, 0)]
+        kin, opp, vt = repro_solve_cpp(r["drive"], r["relaxTime"], c // 4)
+        dk = max(abs(a - b) for a, b in zip(kin, r["kinetic"]))
+        do = max(abs(a - b) for a, b in zip(opp, r["opposition"]))
+        assert abs(vt - r["firstBalance"]) < 1e-12
+        max_repro = max(max_repro, dk, do)
+    assert max_repro < 1e-9
+
+    # Theorem 1
+    liouville_err = verify_liouville_identity()
+    min_dxi = 1.0 - (9.0 * math.sqrt(2.0) / 50.0) * math.exp(-0.5)
+    assert abs(min_dxi - float(cand["arb_intervals_80dps"]["min_dxi_wall_profile"]["mid"])) < 1e-14
+    vt0 = vt_ferm(M0_SQ)
+    vt1 = vt_ferm(M1_SQ)
+    dvt = vt1 - vt0
+    assert abs(dvt - float(cand["arb_intervals_80dps"]["Delta_V_T"]["mid"])) < 1e-12
+    peq_0 = p_eq_boosted(0.0)
+    peq_5 = p_eq_boosted(0.5)
+    peq_9 = p_eq_boosted(0.9)
+    assert max(abs(peq_0 - dvt), abs(peq_5 - dvt), abs(peq_9 - dvt)) < 1e-6
+
+    # Theorem 2
+    pbm = p_bm(M0_SQ, DM_SQ)
+    pbm0 = p_bm(0.0, DM_SQ)
+    assert abs(pbm0 - 0.5) < 1e-11
+    assert abs(pbm - float(cand["arb_intervals_80dps"]["P_BM_m0sq_0p2"]["mid"])) < 1e-12
+    pr0, pts0, ptb0 = p_ballistic(0.0)
+    assert abs((pr0 + pts0 + ptb0) - dvt) < 5e-4
+    prp, ptsp, ptbp = p_ballistic(0.91274643)
+    p_peak = prp + ptsp + ptbp
+    assert p_peak > 1.10 * pbm
+    prh, ptsh, ptbh = p_ballistic(0.999999)
+    assert abs((prh + ptsh + ptbh) - pbm) < 1e-5
+    c0 = G_DOF * (DM_SQ ** 1.5) * T_REF * math.log(2.0) / (6.0 * math.pi * math.pi)
+    pr_g80_m, _, _ = p_ballistic(math.sqrt(1.0 - 1.0 / 6400.0), m0_sq=M0_SQ)
+    pr_g80_0, _, _ = p_ballistic(math.sqrt(1.0 - 1.0 / 6400.0), m0_sq=0.0)
+    assert pr_g80_m < 1e-4 and abs(80.0 * pr_g80_0 - c0) / c0 < 0.01
+
+    # Theorem 3
+    eta_tau = p_diff_exact(1e-6, 1.0) / 1e-6
+    pdiff_096 = p_diff_exact(0.96, 0.05)
+    pdiff_v1 = p_diff_exact(1.0, 1.0)
+    clog = c_log_closed(0.48)
+    assert abs(eta_tau - cand["exact_asymptotics"]["eta_diff_over_tau_L8"]) < 1e-7
+    assert abs(clog - cand["exact_asymptotics"]["straight_line_C_log_v0p48"]) < 1e-8
+
+    # Bent-trajectory RTA checks
+    m2s, rates = build_wall_table()
+    tau0 = by_cr[(0, 0)]["relaxTime"]
+    pb_diff = solve_bent_rta(0.96, 0.05, m2s, rates)
+    assert abs(pb_diff - pdiff_096) / pdiff_096 < 0.01
+    pb_ball = solve_bent_rta(0.96, 1e30, m2s, rates)
+    pr96, pts96, ptb96 = p_ballistic(0.96)
+    assert abs(pb_ball - (pr96 + pts96 + ptb96 - dvt)) < 5e-4
+    pb_96 = solve_bent_rta(0.96, tau0, m2s, rates)
+    pb_999 = solve_bent_rta(0.999, tau0, m2s, rates)
+    assert pb_96 > 0.030 and pb_999 > 0.034
+    tau_crit = cand["archive_audit"]["corrected_b0_case0_tau_crit_v0p96"]
+    n_bal = sum(1 for t in taus if t >= tau_crit)
+    assert n_bal == 332
+    assert abs(solve_bent_rta(0.96, tau_crit, m2s, rates) - 0.025) < 2e-4
+
+    # Theorem 4: heat=1 dT/dz check + Chapman-Jouguet + tamper + hygiene
+    p_no_dt = straight_gl2d_dT_check(0.96, tau0, include_dT=False)
+    p_with_dt = straight_gl2d_dT_check(0.96, tau0, include_dT=True)
+    assert p_no_dt / p_with_dt > 1.40
+    vjs = {}
+    for key, a in (("0.025", 0.025), ("0.050", 0.050), ("0.075", 0.075), ("0.100", 0.100)):
+        vj = (1.0 + math.sqrt(3.0 * a * a + 2.0 * a)) / (math.sqrt(3.0) * (1.0 + a))
+        vjs[key] = vj
+        assert abs(vj - float(cand["arb_intervals_80dps"]["v_J"][key])) < 1e-12
+
+    t_pass, t_tot = run_tamper_tests(cand, dvt, pbm, c0, clog, eta_tau, vjs, stats)
+    scanned = privacy_and_hygiene_scan(base)
+
+    print("PC-12165 VERIFICATION: PASS")
+    print(f"archive: shards=4, records=8192, failed=0, files_hashed={len(manifest['files'])}, max_repro_diff={max_repro:.3e}")
+    print(f"tau_stats: min={stats['tau_min']:.6f}, max={stats['tau_max']:.6f}, mean={stats['tau_mean']:.6f}")
+    print(f"b0_audit: max_diff_across_a={stats['max_b0_diff']:.1e}, max_k29={stats['max_k29_b0']:.6f}, firstBalance_neg1=4096/4096")
+    print(f"b1_audit: max_quad_residual={stats['max_b1_quad_err']:.3e}, kin_opp_v0p96_pct={[round(x, 2) for x in stats['b1_kin_over_opp_pct']]}")
+    print(f"theorem1: liouville_fd_err={liouville_err:.3e}, min_dxi={min_dxi:.12f}, Delta_VT={dvt:.12f}, lorentz_max_err={max(abs(peq_0-dvt), abs(peq_5-dvt), abs(peq_9-dvt)):.3e}")
+    print(f"theorem2: P_BM={pbm:.12f}, P_BM_0={pbm0:.12f}, ratio={pbm/pbm0:.12f}, P_BM_minus_dVT={pbm-dvt:.12f}, peak_v0p9127={p_peak:.10f}, C0={c0:.10f}, g80_refl_m={pr_g80_m:.3e}, g80_scaled_0={80.0*pr_g80_0:.6f}")
+    print(f"theorem3: eta_diff_over_tau={eta_tau:.12f}, P_diff_v1_tau1={pdiff_v1:.10f}, C_log_v0p48={clog:.10f}, bent_diff_v0p96={pb_diff:.7f} (ref={pdiff_096:.7f}), bent_ball_v0p96={pb_ball:.7f}")
+    print(f"theorem4: bent_tau0_v0p96={pb_96:.6f}, bent_tau0_v0p999={pb_999:.6f}, tau_crit_balanced={n_bal}/1024, dT_overpred_v0p96={(p_no_dt/p_with_dt-1.0)*100:.2f}%, vJ_0025={vjs['0.025']:.9f}")
+    print(f"tamper_tests: {t_pass}/{t_tot} PASSED")
+    print(f"privacy_and_hygiene: PASS (files_scanned={scanned}, leak_hits=0, crlf=0)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
