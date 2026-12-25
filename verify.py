@@ -351,13 +351,45 @@ def p_diff_exact(v, tau, length=L_WALL):
 
 
 def c_log_closed(v):
+    """Exact Theorem 3.2 grazing-divergence coefficient C_log(v) (force-free, conserved p)."""
     gam = 1.0 / math.sqrt(1.0 - v * v)
-    gx, gw = leggauss(64)
-    a = gam * math.sqrt(M0_SQ) / T_REF
-    b = gam * math.sqrt(M1_SQ) / T_REF
-    ys, wys = gl_interval(a, b, gx, gw)
-    val = sum(w * y * f0_ferm(y) for y, w in zip(ys, wys))
-    return G_DOF * v * T_REF * T_REF / (4.0 * math.pi * math.pi * gam * gam) * val
+    gx, gw = leggauss(48)
+    edges = (0.0, 0.5, 2.0, 8.0, 25.0, 60.0, 120.0)
+    tot = 0.0
+    for pa, pb in zip(edges[:-1], edges[1:]):
+        ps, wps = gl_interval(pa, pb, gx, gw)
+        for p, wp in zip(ps, wps):
+            e0 = math.sqrt(p * p + M0_SQ)
+            e1 = math.sqrt(p * p + M1_SQ)
+            y0 = gam * e0 / T_REF
+            y1 = gam * e1 / T_REF
+            ln0 = math.log1p(math.exp(-y0)) if y0 < 500.0 else 0.0
+            ln1 = math.log1p(math.exp(-y1)) if y1 < 500.0 else 0.0
+            inner = y0 * f0_ferm(y0) - y1 * f0_ferm(y1) + ln0 - ln1
+            tot += wp * p * (e1 - e0) * inner
+    return G_DOF * v * T_REF / (4.0 * math.pi * math.pi * gam) * tot
+
+
+def c_log_2d(v):
+    """Direct 2D Gauss-Legendre cross-check of the un-integrated Theorem 3.2 formula."""
+    gam = 1.0 / math.sqrt(1.0 - v * v)
+    gp, wp = leggauss(36)
+    gm, wm = leggauss(32)
+    m2s, wm2s = gl_interval(M0_SQ, M1_SQ, gm, wm)
+    edges = (0.0, 1.0, 5.0, 15.0, 60.0)
+    tot = 0.0
+    for pa, pb in zip(edges[:-1], edges[1:]):
+        ps, wps = gl_interval(pa, pb, gp, wp)
+        for p, wpi in zip(ps, wps):
+            e0 = math.sqrt(p * p + M0_SQ)
+            e1 = math.sqrt(p * p + M1_SQ)
+            inner = 0.0
+            for m2, wmi in zip(m2s, wm2s):
+                en = math.sqrt(p * p + m2)
+                fv = f0_ferm(gam * en / T_REF)
+                inner += wmi * fv * (1.0 - fv)
+            tot += wpi * p * (e1 - e0) * (0.5 * gam * v / T_REF) * inner
+    return G_DOF / (4.0 * math.pi * math.pi) * tot
 
 
 def build_wall_table(n_tab=2048):
@@ -477,43 +509,71 @@ def solve_bent_rta(v, tau, m2s, rates, length=L_WALL, n_p=20, n_mu=16, n_seg=20)
     return p_fric
 
 
-def straight_gl2d_dT_check(v, tau, alpha=0.10, heat=1, include_dT=False):
-    n_z = 96
-    dx = 10.0 * L_WALL / n_z
+def straight_gl2d_dT_check(v, tau, alpha=0.10, heat=1, include_dT=False, pmax=120.0, n_z=128):
+    xi_half = 6.0
+    dx = (2.0 * xi_half) * L_WALL / n_z
     hs = []
-    grads = [0.0] * n_z
-    dhs = [0.0] * n_z
+    grads = []
+    dhs = []
     for i in range(n_z):
-        xi = 10.0 * (i + 0.5) / n_z - 5.0
-        hs.append(0.5 * (1.0 + math.tanh(xi + 0.18 * math.exp(-xi * xi))))
-    for i in range(1, n_z - 1):
-        grads[i] = (hs[i + 1] ** 2 - hs[i - 1] ** 2) / (2.0 * dx)
-        dhs[i] = (hs[i + 1] - hs[i - 1]) / (2.0 * dx)
-    gp, wp = leggauss(24)
-    ps, wps = gl_interval(0.0, 20.0, gp, wp)
-    gm, wm = leggauss(20)
-    mus, wms = gl_interval(0.0, 1.0, gm, wm)
+        xi = (2.0 * xi_half) * (i + 0.5) / n_z - xi_half
+        ex = math.exp(-xi * xi)
+        arg = xi + 0.18 * ex
+        th = math.tanh(arg)
+        ch = math.cosh(arg)
+        h = 0.5 * (1.0 + th)
+        dh = (0.5 / (ch * ch)) * (1.0 - 0.36 * xi * ex) / L_WALL
+        hs.append(h)
+        dhs.append(dh)
+        grads.append(2.0 * h * dh)
+    p_edges = [0.0, 4.0, 15.0, 40.0, 80.0, pmax]
+    p_edges = sorted(set([e for e in p_edges if e < pmax] + [pmax]))
+    gp, wp = leggauss(10)
+    ps, wps = [], []
+    for a, b in zip(p_edges[:-1], p_edges[1:]):
+        pi, wi = gl_interval(a, b, gp, wp)
+        ps.extend(pi)
+        wps.extend(wi)
+    m_edges = (0.0, 1e-4, 1e-2, 0.1, 0.5, 0.9, 1.0)
+    gm, wm = leggauss(6)
+    mus, wms = [], []
+    for a, b in zip(m_edges[:-1], m_edges[1:]):
+        mi, wi = gl_interval(a, b, gm, wm)
+        mus.extend(mi)
+        wms.extend(wi)
     w = 1.0 / math.sqrt(1.0 - v * v)
+    t_locs = [1.0 + heat * alpha * h * v for h in hs]
     pres = 0.0
     for p, wp_i in zip(ps, wps):
+        p2 = p * p
+        ens = [math.sqrt(p2 + 2.0 * h * h + 0.2) for h in hs]
         for mu, wm_i in zip(mus, wms):
-            wt = wp_i * wm_i * p * p / (4.0 * math.pi * math.pi) * G_DOF
+            wt = wp_i * wm_i * p2 / (4.0 * math.pi * math.pi) * G_DOF
+            mup = mu * p
             for s in (-1, 1):
                 f = 0.0
                 seq = range(n_z) if s == 1 else range(n_z - 1, -1, -1)
                 for i in seq:
-                    en = math.sqrt(p * p + 2.0 * hs[i] * hs[i] + 0.2)
-                    t_loc = 1.0 + heat * alpha * hs[i] * v
-                    f0 = f0_ferm((en - v * s * mu * p) * w / t_loc)
-                    vz = s * mu * p / en
-                    lam = tau * abs(vz)
-                    src = grads[i] * v * w * f0 * (1.0 - f0) / (en * t_loc)
+                    gi = grads[i]
+                    en = ens[i]
+                    t_loc = t_locs[i]
+                    arg_e = (en - v * s * mup) * w
+                    f0 = f0_ferm(arg_e / t_loc)
+                    vz = s * mup / en
+                    src = gi * v * w * f0 * (1.0 - f0) / (en * t_loc)
                     if include_dT and heat != 0:
                         dt_dz = heat * alpha * v * dhs[i]
-                        src -= vz * (en - v * s * mu * p) * w / (t_loc * t_loc) * dt_dz * f0 * (1.0 - f0)
-                    a_f = math.exp(-dx / lam) if lam > 0.0 else 0.0
-                    f = f * a_f + tau * src * (1.0 - a_f)
-                    pres += wt * dx * grads[i] * f / en
+                        src -= vz * arg_e / (t_loc * t_loc) * dt_dz * f0 * (1.0 - f0)
+                    c = dx / (tau * abs(vz))
+                    a_f = math.exp(-c) if c < 700.0 else 0.0
+                    if c > 1e-4:
+                        phi1 = -math.expm1(-c) / c
+                    else:
+                        phi1 = 1.0 - 0.5 * c + c * c / 6.0 - c * c * c / 24.0
+                    src_tau = tau * src
+                    f_avg = f * phi1 + src_tau * (1.0 - phi1)
+                    f = f * a_f + src_tau * (1.0 - a_f)
+                    pres += wt * dx * gi * f_avg / en
     return pres
 
 
@@ -541,7 +601,7 @@ def privacy_and_hygiene_scan(base):
     return scanned
 
 
-def run_tamper_tests(cand, dvt, pbm, c0, clog, eta_tau, vjs, stats):
+def run_tamper_tests(cand, dvt, pbm, c0, clog, clog90, eta_tau, vjs, stats):
     checks = [
         ("manifest_hash", lambda c: c["archive_audit"]["total_records"] == 8192, "total_records", 8191),
         ("b0_degeneracy", lambda c: c["archive_audit"]["b0_max_diff_across_a"] == 0.0, "b0_max_diff_across_a", 1e-3),
@@ -550,7 +610,9 @@ def run_tamper_tests(cand, dvt, pbm, c0, clog, eta_tau, vjs, stats):
         ("dvt_bound", lambda c: abs(float(c["arb_intervals_80dps"]["Delta_V_T"]["mid"]) - dvt) < 1e-12, "Delta_V_T", 0.5),
         ("pbm_bound", lambda c: abs(float(c["arb_intervals_80dps"]["P_BM_m0sq_0p2"]["mid"]) - pbm) < 1e-12, "P_BM_m0sq_0p2", 0.5),
         ("c0_bound", lambda c: abs(c["exact_asymptotics"]["massless_reflection_coeff_C0"] - c0) < 1e-8, "massless_reflection_coeff_C0", 0.1),
-        ("clog_bound", lambda c: abs(c["exact_asymptotics"]["straight_line_C_log_v0p48"] - clog) < 1e-8, "straight_line_C_log_v0p48", 0.05),
+        ("clog_bound", lambda c: abs(c["exact_asymptotics"]["straight_line_C_log_v0p48"] - clog) < 1e-8, "straight_line_C_log_v0p48", 0.0343342423),
+        ("clog90_bound", lambda c: abs(c["exact_asymptotics"]["straight_line_C_log_v0p90"] - clog90) < 1e-8, "straight_line_C_log_v0p90", 0.0260143197),
+        ("dt_overpred_bound", lambda c: abs(c["archive_audit"]["heat1_alpha0p10_dT_omission_overprediction_pct"]["v_0p960"] - 71.09) < 0.2, "dT_overpred_v0p960", 49.18),
         ("eta_bound", lambda c: abs(c["exact_asymptotics"]["eta_diff_over_tau_L8"] - eta_tau) < 1e-7, "eta_diff_over_tau_L8", 0.01),
         ("vj_bound", lambda c: abs(float(c["arb_intervals_80dps"]["v_J"]["0.025"]) - vjs["0.025"]) < 1e-12, "v_J_0025", 0.5),
         ("tau_crit_count", lambda c: c["archive_audit"]["corrected_b0_case0_balanced_count"] == 332, "corrected_b0_case0_balanced_count", 0),
@@ -564,6 +626,8 @@ def run_tamper_tests(cand, dvt, pbm, c0, clog, eta_tau, vjs, stats):
             mut["archive_audit"][key] = bad
         elif key in mut["exact_asymptotics"]:
             mut["exact_asymptotics"][key] = bad
+        elif key == "dT_overpred_v0p960":
+            mut["archive_audit"]["heat1_alpha0p10_dT_omission_overprediction_pct"]["v_0p960"] = bad
         elif key == "Delta_V_T":
             mut["arb_intervals_80dps"]["Delta_V_T"]["mid"] = str(bad)
         elif key == "P_BM_m0sq_0p2":
@@ -628,8 +692,12 @@ def main():
     pdiff_096 = p_diff_exact(0.96, 0.05)
     pdiff_v1 = p_diff_exact(1.0, 1.0)
     clog = c_log_closed(0.48)
+    clog90 = c_log_closed(0.90)
+    assert abs(clog - c_log_2d(0.48)) < 1e-12
+    assert abs(clog90 - c_log_2d(0.90)) < 1e-12
     assert abs(eta_tau - cand["exact_asymptotics"]["eta_diff_over_tau_L8"]) < 1e-7
     assert abs(clog - cand["exact_asymptotics"]["straight_line_C_log_v0p48"]) < 1e-8
+    assert abs(clog90 - cand["exact_asymptotics"]["straight_line_C_log_v0p90"]) < 1e-8
 
     # Bent-trajectory RTA checks
     m2s, rates = build_wall_table()
@@ -647,17 +715,23 @@ def main():
     assert n_bal == 332
     assert abs(solve_bent_rta(0.96, tau_crit, m2s, rates) - 0.025) < 2e-4
 
-    # Theorem 4: heat=1 dT/dz check + Chapman-Jouguet + tamper + hygiene
-    p_no_dt = straight_gl2d_dT_check(0.96, tau0, include_dT=False)
-    p_with_dt = straight_gl2d_dT_check(0.96, tau0, include_dT=True)
-    assert p_no_dt / p_with_dt > 1.40
+    # Theorem 4: heat=1 dT/dz check (converged momentum cutoff) + Chapman-Jouguet + tamper + hygiene
+    dt_pcts = {}
+    for key, vv, pm in (("0.032", 0.032, 60.0), ("0.480", 0.480, 60.0), ("0.896", 0.896, 120.0), ("0.960", 0.960, 120.0)):
+        p_no_dt = straight_gl2d_dT_check(vv, tau0, include_dT=False, pmax=pm)
+        p_with_dt = straight_gl2d_dT_check(vv, tau0, include_dT=True, pmax=pm)
+        dt_pcts[key] = (p_no_dt / p_with_dt - 1.0) * 100.0
+    assert abs(dt_pcts["0.032"] - cand["archive_audit"]["heat1_alpha0p10_dT_omission_overprediction_pct"]["v_0p032"]) < 0.05
+    assert abs(dt_pcts["0.480"] - cand["archive_audit"]["heat1_alpha0p10_dT_omission_overprediction_pct"]["v_0p480"]) < 0.1
+    assert abs(dt_pcts["0.896"] - cand["archive_audit"]["heat1_alpha0p10_dT_omission_overprediction_pct"]["v_0p896"]) < 0.2
+    assert abs(dt_pcts["0.960"] - cand["archive_audit"]["heat1_alpha0p10_dT_omission_overprediction_pct"]["v_0p960"]) < 0.2
     vjs = {}
     for key, a in (("0.025", 0.025), ("0.050", 0.050), ("0.075", 0.075), ("0.100", 0.100)):
         vj = (1.0 + math.sqrt(3.0 * a * a + 2.0 * a)) / (math.sqrt(3.0) * (1.0 + a))
         vjs[key] = vj
         assert abs(vj - float(cand["arb_intervals_80dps"]["v_J"][key])) < 1e-12
 
-    t_pass, t_tot = run_tamper_tests(cand, dvt, pbm, c0, clog, eta_tau, vjs, stats)
+    t_pass, t_tot = run_tamper_tests(cand, dvt, pbm, c0, clog, clog90, eta_tau, vjs, stats)
     scanned = privacy_and_hygiene_scan(base)
 
     print("PC-12165 VERIFICATION: PASS")
@@ -667,8 +741,8 @@ def main():
     print(f"b1_audit: max_quad_residual={stats['max_b1_quad_err']:.3e}, kin_opp_v0p96_pct={[round(x, 2) for x in stats['b1_kin_over_opp_pct']]}")
     print(f"theorem1: liouville_fd_err={liouville_err:.3e}, min_dxi={min_dxi:.12f}, Delta_VT={dvt:.12f}, lorentz_max_err={max(abs(peq_0-dvt), abs(peq_5-dvt), abs(peq_9-dvt)):.3e}")
     print(f"theorem2: P_BM={pbm:.12f}, P_BM_0={pbm0:.12f}, ratio={pbm/pbm0:.12f}, P_BM_minus_dVT={pbm-dvt:.12f}, peak_v0p9127={p_peak:.10f}, C0={c0:.10f}, g80_refl_m={pr_g80_m:.3e}, g80_scaled_0={80.0*pr_g80_0:.6f}")
-    print(f"theorem3: eta_diff_over_tau={eta_tau:.12f}, P_diff_v1_tau1={pdiff_v1:.10f}, C_log_v0p48={clog:.10f}, bent_diff_v0p96={pb_diff:.7f} (ref={pdiff_096:.7f}), bent_ball_v0p96={pb_ball:.7f}")
-    print(f"theorem4: bent_tau0_v0p96={pb_96:.6f}, bent_tau0_v0p999={pb_999:.6f}, tau_crit_balanced={n_bal}/1024, dT_overpred_v0p96={(p_no_dt/p_with_dt-1.0)*100:.2f}%, vJ_0025={vjs['0.025']:.9f}")
+    print(f"theorem3: eta_diff_over_tau={eta_tau:.12f}, P_diff_v1_tau1={pdiff_v1:.10f}, C_log_v0p48={clog:.10f}, C_log_v0p90={clog90:.10f}, bent_diff_v0p96={pb_diff:.7f} (ref={pdiff_096:.7f}), bent_ball_v0p96={pb_ball:.7f}")
+    print(f"theorem4: bent_tau0_v0p96={pb_96:.6f}, bent_tau0_v0p999={pb_999:.6f}, tau_crit_balanced={n_bal}/1024, dT_overpred_pct={{0.032:{dt_pcts['0.032']:.2f}%, 0.480:{dt_pcts['0.480']:.2f}%, 0.896:{dt_pcts['0.896']:.2f}%, 0.960:{dt_pcts['0.960']:.2f}%}}, vJ_0025={vjs['0.025']:.9f}")
     print(f"tamper_tests: {t_pass}/{t_tot} PASSED")
     print(f"privacy_and_hygiene: PASS (files_scanned={scanned}, leak_hits=0, crlf=0)")
     return 0

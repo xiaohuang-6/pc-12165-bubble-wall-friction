@@ -8,7 +8,7 @@ This repository presents a **partial result** toward [`PC-12165`](https://openrs
 - [`candidate.json`](candidate.json): Structured summary of all theorems, outward-rounded `python-flint` `arb` intervals, corrected solver benchmarks, and archive audit statistics.
 - [`solve.cpp`](solve.cpp): Verbatim copy of the bundled C++17/OpenMP solver (`4,632` B).
 - [`data/`](data/): Lossless deterministic GNU `gzip -9 -n` archive of all 4 production shards (`results_0.json.gz`–`results_3.json.gz`) and SHA-256 [`manifest.json`](data/manifest.json).
-- [`verify.py`](verify.py) & [`verify.sh`](verify.sh): Pure Python 3 standard-library verifier (no third-party packages required) reproducing the archived shards, checking Theorems 1–4 analytically and numerically (including a self-contained bent-trajectory $(E, p_\perp)$-conserving RTA Boltzmann solver), executing 12 deterministic tamper tests, and running a privacy/hygiene scan across all plain and decompressed files.
+- [`verify.py`](verify.py) & [`verify.sh`](verify.sh): Pure Python 3 standard-library verifier (no third-party packages required) reproducing the archived shards, checking Theorems 1–4 analytically and numerically (including a self-contained bent-trajectory $(E, p_\perp)$-conserving RTA Boltzmann solver), executing 14 deterministic tamper tests, and running a privacy/hygiene scan across all plain and decompressed files.
 - [`check_output.txt`](check_output.txt): Deterministic output captured from `verify.sh`.
 - [`log.md`](log.md): Chronological work log.
 
