@@ -324,6 +324,22 @@ def p_ballistic(v, m0_sq=M0_SQ, dm_sq=DM_SQ, n_p=32, n_mu=32):
     return pr, pts, ptb
 
 
+def p_refl_wallframe(v, m0_sq=M0_SQ, dm_sq=DM_SQ, n_u=96):
+    """Exact wall-frame P_refl(v) with closed-form E integration (stable at arbitrary gamma)."""
+    gam = 1.0 / math.sqrt(1.0 - v * v)
+    sqrt_dm = math.sqrt(dm_sq)
+    gz, wz = leggauss(n_u)
+    pzs, wpzs = gl_interval(0.0, sqrt_dm, gz, wz)
+    tot = 0.0
+    for pz, wpz in zip(pzs, wpzs):
+        e_min = math.sqrt(pz * pz + m0_sq)
+        arg = gam * (e_min - v * pz) / T_REF
+        if arg < 700.0:
+            ln_term = math.log1p(math.exp(-arg)) if arg > 20.0 else math.log(1.0 + math.exp(-arg))
+            tot += wpz * pz * pz * ln_term
+    return (G_DOF * T_REF / (2.0 * math.pi * math.pi * gam)) * tot
+
+
 def p_diff_exact(v, tau, length=L_WALL):
     n_z = 256
     dx = 10.0 * length / n_z
@@ -610,12 +626,15 @@ def run_tamper_tests(cand, dvt, pbm, c0, clog, clog90, eta_tau, vjs, stats):
         ("dvt_bound", lambda c: abs(float(c["arb_intervals_80dps"]["Delta_V_T"]["mid"]) - dvt) < 1e-12, "Delta_V_T", 0.5),
         ("pbm_bound", lambda c: abs(float(c["arb_intervals_80dps"]["P_BM_m0sq_0p2"]["mid"]) - pbm) < 1e-12, "P_BM_m0sq_0p2", 0.5),
         ("c0_bound", lambda c: abs(c["exact_asymptotics"]["massless_reflection_coeff_C0"] - c0) < 1e-8, "massless_reflection_coeff_C0", 0.1),
+        ("massive_refl_exp", lambda c: abs(c["exact_asymptotics"]["massive_reflection_asymptotics"]["exponent_coeff_exact_m1_minus_sqrt_dm"] - (math.sqrt(M1_SQ) - math.sqrt(DM_SQ))) < 1e-9, "massive_refl_exp", 0.070710678119),
+        ("massive_refl_g120", lambda c: abs(c["exact_asymptotics"]["massive_reflection_asymptotics"]["P_refl_m0sq_0p2_gamma120"] - 3.135550673e-7) < 2e-9, "massive_refl_g120", 3.05e-7),
         ("clog_bound", lambda c: abs(c["exact_asymptotics"]["straight_line_C_log_v0p48"] - clog) < 1e-8, "straight_line_C_log_v0p48", 0.0343342423),
         ("clog90_bound", lambda c: abs(c["exact_asymptotics"]["straight_line_C_log_v0p90"] - clog90) < 1e-8, "straight_line_C_log_v0p90", 0.0260143197),
         ("dt_overpred_bound", lambda c: abs(c["archive_audit"]["heat1_alpha0p10_dT_omission_overprediction_pct"]["v_0p960"] - 71.09) < 0.2, "dT_overpred_v0p960", 49.18),
         ("eta_bound", lambda c: abs(c["exact_asymptotics"]["eta_diff_over_tau_L8"] - eta_tau) < 1e-7, "eta_diff_over_tau_L8", 0.01),
         ("vj_bound", lambda c: abs(float(c["arb_intervals_80dps"]["v_J"]["0.025"]) - vjs["0.025"]) < 1e-12, "v_J_0025", 0.5),
         ("tau_crit_count", lambda c: c["archive_audit"]["corrected_b0_case0_balanced_count"] == 332, "corrected_b0_case0_balanced_count", 0),
+        ("solve_cpp_tau1e6_L8", lambda c: abs(c["archive_audit"]["grid_L_scaling_check"]["solve_cpp_tau1e6_v0p48_L8"] - 0.156819) < 5e-6, "solve_cpp_tau1e6_L8", 0.312848),
         ("grid_consistent", lambda c: c["archive_audit"]["grid_x_eq_Lz_self_consistent"] is True, "grid_x_eq_Lz_self_consistent", False),
     ]
     passed = 0
@@ -626,6 +645,12 @@ def run_tamper_tests(cand, dvt, pbm, c0, clog, clog90, eta_tau, vjs, stats):
             mut["archive_audit"][key] = bad
         elif key in mut["exact_asymptotics"]:
             mut["exact_asymptotics"][key] = bad
+        elif key == "massive_refl_exp":
+            mut["exact_asymptotics"]["massive_reflection_asymptotics"]["exponent_coeff_exact_m1_minus_sqrt_dm"] = bad
+        elif key == "massive_refl_g120":
+            mut["exact_asymptotics"]["massive_reflection_asymptotics"]["P_refl_m0sq_0p2_gamma120"] = bad
+        elif key == "solve_cpp_tau1e6_L8":
+            mut["archive_audit"]["grid_L_scaling_check"]["solve_cpp_tau1e6_v0p48_L8"] = bad
         elif key == "dT_overpred_v0p960":
             mut["archive_audit"]["heat1_alpha0p10_dT_omission_overprediction_pct"]["v_0p960"] = bad
         elif key == "Delta_V_T":
@@ -677,15 +702,24 @@ def main():
     assert abs(pbm - float(cand["arb_intervals_80dps"]["P_BM_m0sq_0p2"]["mid"])) < 1e-12
     pr0, pts0, ptb0 = p_ballistic(0.0)
     assert abs((pr0 + pts0 + ptb0) - dvt) < 5e-4
-    prp, ptsp, ptbp = p_ballistic(0.91274643)
+    prp, ptsp, ptbp = p_ballistic(0.91248324)
     p_peak = prp + ptsp + ptbp
     assert p_peak > 1.10 * pbm
+    pr0p, pts0p, ptb0p = p_ballistic(0.94065939, m0_sq=0.0)
+    p_peak_0 = pr0p + pts0p + ptb0p
+    assert p_peak_0 > 1.06 * pbm0
     prh, ptsh, ptbh = p_ballistic(0.999999)
     assert abs((prh + ptsh + ptbh) - pbm) < 1e-5
     c0 = G_DOF * (DM_SQ ** 1.5) * T_REF * math.log(2.0) / (6.0 * math.pi * math.pi)
-    pr_g80_m, _, _ = p_ballistic(math.sqrt(1.0 - 1.0 / 6400.0), m0_sq=M0_SQ)
-    pr_g80_0, _, _ = p_ballistic(math.sqrt(1.0 - 1.0 / 6400.0), m0_sq=0.0)
-    assert pr_g80_m < 1e-4 and abs(80.0 * pr_g80_0 - c0) / c0 < 0.01
+    exp_exact = math.sqrt(M1_SQ) - math.sqrt(DM_SQ)
+    assert abs(exp_exact - cand["exact_asymptotics"]["massive_reflection_asymptotics"]["exponent_coeff_exact_m1_minus_sqrt_dm"]) < 1e-11
+    pr_g80_m = p_refl_wallframe(math.sqrt(1.0 - 1.0 / 6400.0), m0_sq=M0_SQ)
+    pr_g120_m = p_refl_wallframe(math.sqrt(1.0 - 1.0 / 14400.0), m0_sq=M0_SQ)
+    pr_g80_0 = p_refl_wallframe(math.sqrt(1.0 - 1.0 / 6400.0), m0_sq=0.0)
+    pr_g120_0 = p_refl_wallframe(math.sqrt(1.0 - 1.0 / 14400.0), m0_sq=0.0)
+    assert abs(pr_g80_m - cand["exact_asymptotics"]["massive_reflection_asymptotics"]["P_refl_m0sq_0p2_gamma80"]) < 1e-9
+    assert abs(pr_g120_m - cand["exact_asymptotics"]["massive_reflection_asymptotics"]["P_refl_m0sq_0p2_gamma120"]) < 1e-10
+    assert pr_g80_m < 1e-4 and abs(80.0 * pr_g80_0 - c0) / c0 < 0.01 and abs(120.0 * pr_g120_0 - c0) / c0 < 0.005
 
     # Theorem 3
     eta_tau = p_diff_exact(1e-6, 1.0) / 1e-6
@@ -731,6 +765,16 @@ def main():
         vjs[key] = vj
         assert abs(vj - float(cand["arb_intervals_80dps"]["v_J"][key])) < 1e-12
 
+    # Theorem 4 item 6: verify solve.cpp L=8 vs L=20 at tau=1e6 (cutoff artifact) and tau=0.5 (stretched coordinate)
+    sc_1e6_8, _, _ = repro_solve_cpp(0.025, 1e6, 0, length=8.0)
+    sc_1e6_20, _, _ = repro_solve_cpp(0.025, 1e6, 0, length=20.0)
+    sc_05_8, _, _ = repro_solve_cpp(0.025, 0.5, 0, length=8.0)
+    sc_05_20, _, _ = repro_solve_cpp(0.025, 0.5, 0, length=20.0)
+    assert abs(sc_1e6_8[14] - 0.1568185313) < 1e-8 and abs(sc_1e6_20[14] - 0.1566476896) < 1e-8
+    clog_shift = clog * math.log(20.0 / 8.0)
+    assert abs(clog_shift - cand["archive_audit"]["grid_L_scaling_check"]["clog_v0p48_ln_20_over_8"]) < 1e-6
+    assert abs((sc_05_8[0] / sc_05_20[0]) - 2.5) < 0.01 and abs((sc_05_8[14] / sc_05_20[14]) - 2.5) < 0.01
+
     t_pass, t_tot = run_tamper_tests(cand, dvt, pbm, c0, clog, clog90, eta_tau, vjs, stats)
     scanned = privacy_and_hygiene_scan(base)
 
@@ -740,9 +784,9 @@ def main():
     print(f"b0_audit: max_diff_across_a={stats['max_b0_diff']:.1e}, max_k29={stats['max_k29_b0']:.6f}, firstBalance_neg1=4096/4096")
     print(f"b1_audit: max_quad_residual={stats['max_b1_quad_err']:.3e}, kin_opp_v0p96_pct={[round(x, 2) for x in stats['b1_kin_over_opp_pct']]}")
     print(f"theorem1: liouville_fd_err={liouville_err:.3e}, min_dxi={min_dxi:.12f}, Delta_VT={dvt:.12f}, lorentz_max_err={max(abs(peq_0-dvt), abs(peq_5-dvt), abs(peq_9-dvt)):.3e}")
-    print(f"theorem2: P_BM={pbm:.12f}, P_BM_0={pbm0:.12f}, ratio={pbm/pbm0:.12f}, P_BM_minus_dVT={pbm-dvt:.12f}, peak_v0p9127={p_peak:.10f}, C0={c0:.10f}, g80_refl_m={pr_g80_m:.3e}, g80_scaled_0={80.0*pr_g80_0:.6f}")
+    print(f"theorem2: P_BM={pbm:.12f}, P_BM_0={pbm0:.12f}, ratio={pbm/pbm0:.12f}, P_BM_minus_dVT={pbm-dvt:.12f}, peak_v0p9125={p_peak:.10f}, peak0_v0p9407={p_peak_0:.10f}, C0={c0:.10f}, m1_minus_sdm={exp_exact:.12f}, g80_refl_m={pr_g80_m:.3e}, g120_refl_m={pr_g120_m:.3e}, g80_scaled_0={80.0*pr_g80_0:.6f}, g120_scaled_0={120.0*pr_g120_0:.6f}")
     print(f"theorem3: eta_diff_over_tau={eta_tau:.12f}, P_diff_v1_tau1={pdiff_v1:.10f}, C_log_v0p48={clog:.10f}, C_log_v0p90={clog90:.10f}, bent_diff_v0p96={pb_diff:.7f} (ref={pdiff_096:.7f}), bent_ball_v0p96={pb_ball:.7f}")
-    print(f"theorem4: bent_tau0_v0p96={pb_96:.6f}, bent_tau0_v0p999={pb_999:.6f}, tau_crit_balanced={n_bal}/1024, dT_overpred_pct={{0.032:{dt_pcts['0.032']:.2f}%, 0.480:{dt_pcts['0.480']:.2f}%, 0.896:{dt_pcts['0.896']:.2f}%, 0.960:{dt_pcts['0.960']:.2f}%}}, vJ_0025={vjs['0.025']:.9f}")
+    print(f"theorem4: bent_tau0_v0p96={pb_96:.6f}, bent_tau0_v0p999={pb_999:.6f}, tau_crit_balanced={n_bal}/1024, dT_overpred_pct={{0.032:{dt_pcts['0.032']:.2f}%, 0.480:{dt_pcts['0.480']:.2f}%, 0.896:{dt_pcts['0.896']:.2f}%, 0.960:{dt_pcts['0.960']:.2f}%}}, vJ_0025={vjs['0.025']:.9f}, solve_cpp_1e6_v0p48={{L8:{sc_1e6_8[14]:.6f}, L20:{sc_1e6_20[14]:.6f}, clog_ln_ratio:{clog_shift:.6f}}}, solve_cpp_0p5_ratio={{v0p032:{sc_05_8[0]/sc_05_20[0]:.3f}, v0p48:{sc_05_8[14]/sc_05_20[14]:.3f}}}")
     print(f"tamper_tests: {t_pass}/{t_tot} PASSED")
     print(f"privacy_and_hygiene: PASS (files_scanned={scanned}, leak_hits=0, crlf=0)")
     return 0

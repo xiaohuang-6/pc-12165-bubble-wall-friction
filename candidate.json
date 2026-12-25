@@ -52,13 +52,29 @@
   },
   "exact_asymptotics": {
     "ballistic_peak": {
-      "v_star": 0.91274643,
-      "gamma_star": 2.44782,
-      "P_max": 0.4872641923,
-      "overshoot_percent_over_P_BM": 10.049,
-      "P_refl_at_peak": 0.1141558004
+      "v_star": 0.91248324,
+      "gamma_star": 2.44431,
+      "P_max": 0.4872649479,
+      "overshoot_percent_over_P_BM": 10.0492,
+      "P_refl_at_peak": 0.1143178383
+    },
+    "ballistic_peak_massless": {
+      "v_star": 0.94065939,
+      "gamma_star": 2.94679,
+      "P_max": 0.5318842454,
+      "overshoot_percent_over_P_BM": 6.3768,
+      "P_refl_at_peak": 0.1176721981
     },
     "massless_reflection_coeff_C0": 0.3972836615,
+    "massless_reflection_nlo_coeff_C1": -0.1519817755,
+    "massive_reflection_asymptotics": {
+      "exponent_coeff_exact_m1_minus_sqrt_dm": 0.069026135046,
+      "exponent_coeff_small_m0_approx": 0.070710678119,
+      "P_refl_m0sq_0p2_gamma5": 0.050636450211,
+      "P_refl_m0sq_0p2_gamma40": 0.0004360134551,
+      "P_refl_m0sq_0p2_gamma80": 9.6960734457e-06,
+      "P_refl_m0sq_0p2_gamma120": 3.135550673e-07
+    },
     "eta_diff_over_tau_L8": 0.00602207599,
     "P_diff_v1_tau1_L8": 0.0097703174,
     "straight_line_C_log_v0p48": 0.033759447,
@@ -105,6 +121,22 @@
       "pmax_100T": 71.09,
       "pmax_160T": 71.09
     },
+    "grid_L_scaling_check": {
+      "solve_cpp_tau1e6_v0p48_L8": 0.156819,
+      "solve_cpp_tau1e6_v0p48_L20": 0.156648,
+      "solve_cpp_tau1e6_v0p48_diff": 0.000171,
+      "resolved_straight_tau1e6_v0p48_L8": 0.39365,
+      "resolved_straight_tau1e6_v0p48_L20": 0.362719,
+      "resolved_straight_tau1e6_v0p48_diff": 0.030931,
+      "clog_v0p48_ln_20_over_8": 0.030933,
+      "solve_cpp_tau0p5_v0p032_L8": 9.609e-05,
+      "solve_cpp_tau0p5_v0p032_L20": 3.845e-05,
+      "solve_cpp_tau0p5_v0p032_ratio": 2.499,
+      "solve_cpp_tau0p5_v0p48_L8": 0.00152196,
+      "solve_cpp_tau0p5_v0p48_L20": 0.00060916,
+      "solve_cpp_tau0p5_v0p48_ratio": 2.498,
+      "tau1e6_is_collisionless_grid_check": false
+    },
     "grid_x_eq_Lz_self_consistent": true
   },
   "sources": [
@@ -117,6 +149,8 @@
     "arXiv:hep-ph/9506475",
     "arXiv:0903.4099",
     "arXiv:1703.08215",
-    "arXiv:1004.4187"
+    "arXiv:1004.4187",
+    "arXiv:2411.13641",
+    "arXiv:2401.05911"
   ]
 }

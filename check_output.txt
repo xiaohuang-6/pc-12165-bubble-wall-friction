@@ -4,8 +4,8 @@ tau_stats: min=1.000650, max=3.998733, mean=2.486642
 b0_audit: max_diff_across_a=0.0e+00, max_k29=0.023929, firstBalance_neg1=4096/4096
 b1_audit: max_quad_residual=5.000e-10, kin_opp_v0p96_pct=[14.41, 14.61, 14.81, 15.0]
 theorem1: liouville_fd_err=1.198e-11, min_dxi=0.845602500707, Delta_VT=0.320108473111, lorentz_max_err=3.529e-11
-theorem2: P_BM=0.442770098404, P_BM_0=0.500000000000, ratio=0.885540196808, P_BM_minus_dVT=0.122661625293, peak_v0p9127=0.4872580369, C0=0.3972836615, g80_refl_m=9.590e-06, g80_scaled_0=0.395678
+theorem2: P_BM=0.442770098404, P_BM_0=0.500000000000, ratio=0.885540196808, P_BM_minus_dVT=0.122661625293, peak_v0p9125=0.4872575619, peak0_v0p9407=0.5318620274, C0=0.3972836615, m1_minus_sdm=0.069026135046, g80_refl_m=9.696e-06, g120_refl_m=3.136e-07, g80_scaled_0=0.395387, g120_scaled_0=0.396019
 theorem3: eta_diff_over_tau=0.006022076133, P_diff_v1_tau1=0.0097703175, C_log_v0p48=0.0337594470, C_log_v0p90=0.0240775764, bent_diff_v0p96=0.0004261 (ref=0.0004245), bent_ball_v0p96=0.1620563
-theorem4: bent_tau0_v0p96=0.030922, bent_tau0_v0p999=0.035057, tau_crit_balanced=332/1024, dT_overpred_pct={0.032:4.60%, 0.480:30.03%, 0.896:66.03%, 0.960:71.10%}, vJ_0025=0.691559074
-tamper_tests: 14/14 PASSED
+theorem4: bent_tau0_v0p96=0.030922, bent_tau0_v0p999=0.035057, tau_crit_balanced=332/1024, dT_overpred_pct={0.032:4.60%, 0.480:30.03%, 0.896:66.03%, 0.960:71.10%}, vJ_0025=0.691559074, solve_cpp_1e6_v0p48={L8:0.156819, L20:0.156648, clog_ln_ratio:0.030933}, solve_cpp_0p5_ratio={v0p032:2.499, v0p48:2.498}
+tamper_tests: 17/17 PASSED
 privacy_and_hygiene: PASS (files_scanned=13, leak_hits=0, crlf=0)
